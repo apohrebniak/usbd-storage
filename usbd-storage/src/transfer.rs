@@ -22,6 +22,18 @@
 //!
 //! Transfers on one endpoint complete, and are retired, in the order they were submitted.
 //! Each [`TransferBus::poll_transfer`] call retires at most one record.
+//!
+//! # Resets
+//!
+//! The trait has no way to cancel a transfer. When a Bulk-Only Mass Storage Reset or a
+//! bus reset reaches the transport, it forgets the transfers of the abandoned command: it
+//! neither cancels nor retires them, and tells the caller nothing. Whoever owns the bus
+//! has to discard them in the controller and take their buffers back before the next
+//! command. A read left queued would otherwise take the next command's bytes, and a
+//! record left behind would be counted against it.
+//!
+//! A firmware sees a Mass Storage Reset by watching the control requests, with a class
+//! placed ahead of this one in the `UsbDevice::poll` list that never answers them.
 
 use usb_device::{UsbError, endpoint::EndpointAddress};
 
