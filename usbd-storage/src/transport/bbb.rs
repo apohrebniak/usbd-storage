@@ -39,6 +39,8 @@ pub enum BulkOnlyError {
     InvalidMaxLun,
     /// Transport is not in Data Transfer state
     InvalidState,
+    /// Data Transfer expects a short packet to be sent next but not enough data available
+    ShortPacketExpected,
     /// Data Transfer expects a full packet to be sent next but not enough data available
     FullPacketExpected,
     /// The IO buffer cannot fit a CBW or a single full packet
@@ -432,6 +434,11 @@ where
 
         // allow a short packet if needed
         let bytes_sent = if self.left_to_transfer < self.packet_size() as u32 {
+            // a short packet ends the data phase for the host, so only send it
+            // once all remaining data is in the buffer.
+            if self.buf.available_read() < self.left_to_transfer as usize {
+                return Err(TransportError::Error(BulkOnlyError::ShortPacketExpected));
+            }
             self.write_packet()?
         } else {
             self.try_write_full_packet()?
@@ -903,6 +910,74 @@ mod tests {
             });
             assert_eq!(csw.status, 0x02, "ps={ps}");
             assert_eq!(data.len(), 16, "ps={ps}");
+        }
+    }
+
+    #[test]
+    fn partially_written_data_does_not_end_data_phase_early() {
+        // The device provides the data of a Data-In transfer in two chunks.
+        // The first chunk must not be a multiple of packet size.
+        // The first chunk must not go out as a short packet, which would end the
+        // data phase before the host has received all data.
+
+        const FIRST_CHUNK_PACKETS_NUM: usize = 5;
+
+        for ps in PACKET_SIZES {
+            let data_len = ps as usize * FIRST_CHUNK_PACKETS_NUM + 4;
+            let first_chunk_len = data_len - 2;
+
+            // write CBW
+            let (shared, mut bbb) = new_bbb(ps);
+            enqueue(&shared, &cbw(data_len as u32, Host::DataIn), ps);
+            for _ in 0..CBW_LEN.div_ceil(ps as usize) {
+                let _ = bbb.poll();
+            }
+            assert!(bbb.get_command().is_some());
+
+            // write first chunk
+            let data = vec![0xFF; data_len];
+            assert_eq!(
+                bbb.write_data(&data[..first_chunk_len]).unwrap(),
+                first_chunk_len
+            );
+
+            for _ in 0..FIRST_CHUNK_PACKETS_NUM {
+                let _ = bbb.poll();
+            }
+            assert_matches!(
+                bbb.poll(),
+                Err(TransportError::Error(BulkOnlyError::ShortPacketExpected))
+            );
+
+            let sent: Vec<usize> = shared.input.lock().unwrap().iter().map(Vec::len).collect();
+            assert_eq!(
+                sent.len(),
+                FIRST_CHUNK_PACKETS_NUM,
+                "ps={ps}: extra short packet was written: {sent:?}"
+            );
+            assert!(
+                sent.iter().all(|&n| n == ps as usize),
+                "ps={ps} len={data_len}: short packet sent before all data was written: {sent:?}"
+            );
+
+            // write second chunk
+            assert_eq!(
+                bbb.write_data(&data[first_chunk_len..]).unwrap(),
+                data_len - first_chunk_len
+            );
+            bbb.set_status(CommandStatus::Passed, data_len as u32);
+            for _ in 0..8 {
+                let _ = bbb.poll();
+                if matches!(bbb.state, State::CommandTransfer) {
+                    break;
+                }
+            }
+
+            let stream = std::mem::take(&mut *shared.input.lock().unwrap()).concat();
+            let (wire_data, raw_csw) = stream.split_at(stream.len() - CSW_LEN);
+            assert_eq!(wire_data, &data[..], "ps={ps} len={data_len}");
+            assert!(raw_csw.starts_with(&CSW_SIGNATURE_LE));
+            assert_eq!(raw_csw[12], 0, "ps={ps} len={data_len}: status");
         }
     }
 
