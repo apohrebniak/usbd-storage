@@ -1,6 +1,7 @@
 #![no_std]
 #![no_main]
 
+use core::cmp::min;
 use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
 use defmt_rtt as _;
@@ -141,11 +142,6 @@ fn main() -> ! {
     }
 }
 
-/// Truncates a response to the allocation length requested by the host.
-fn truncate_to_alloc_len(data: &[u8], alloc_len: usize) -> &[u8] {
-    &data[..core::cmp::min(data.len(), alloc_len)]
-}
-
 /// Whether the blocks `lba..lba + len` lie within the disk.
 fn lba_range_valid(lba: u32, len: u32) -> bool {
     lba as u64 + len as u64 <= BLOCKS as u64
@@ -164,7 +160,7 @@ fn process_command(
                 b'0', b'F', b'o', b'o', b' ', b'B', b'a', b'r', b'0', b'F', b'o', b'o', b' ', b'B',
                 b'a', b'r', b'0', b'1', b'.', b'2', b'3',
             ];
-            let data = truncate_to_alloc_len(&data, alloc_len as usize);
+            let data = &data[..min(data.len(), alloc_len as usize)];
             command.try_write_data_all(data)?;
             command.pass(data.len() as u32);
         }
@@ -201,7 +197,7 @@ fn process_command(
                 0x00,
                 0x00,
             ];
-            let data = truncate_to_alloc_len(&data, alloc_len as usize);
+            let data = &data[..min(data.len(), alloc_len as usize)];
             command.try_write_data_all(data)?;
 
             state.reset();
@@ -211,7 +207,7 @@ fn process_command(
         UfiCommand::ModeSense { param_list_len, .. } => {
             /* Read Only */
             let data = [0x00, 0x46, 0x02, 0x80, 0x00, 0x00, 0x00, 0x00];
-            let data = truncate_to_alloc_len(&data, param_list_len as usize);
+            let data = &data[..min(data.len(), param_list_len as usize)];
             command.try_write_data_all(data)?;
 
             /* Read Write */
