@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Examples: fix panics on READ CAPACITY (16) and out-of-range READ/WRITE, honour the allocation length, report the correct sense length and formatted media (https://github.com/apohrebniak/usbd-storage/pull/41)
 - UFI: bounds-check the CB parse against short command blocks (https://github.com/apohrebniak/usbd-storage/pull/42)
 - BBB: don't end a Data-In transfer with a premature short packet (https://github.com/apohrebniak/usbd-storage/pull/43)
 - RP2040 example: emit the linker scripts from `build.rs`, so a build from the workspace root links a bootable image (https://github.com/apohrebniak/usbd-storage/pull/37)
