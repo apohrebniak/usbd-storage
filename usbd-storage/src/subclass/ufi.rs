@@ -134,8 +134,6 @@ pub enum UfiCommand {
 fn parse_cb(cb: &[u8]) -> UfiCommand {
     debug_assert!(!cb.is_empty());
 
-    // Every arm states the minimum CB length it needs, so a short command
-    // block from the host yields Unknown instead of indexing out of bounds.
     match (cb[0], cb.len()) {
         (REQUEST_SENSE, 5..) => UfiCommand::RequestSense { alloc_len: cb[4] },
         (INQUIRY, 5..) => UfiCommand::Inquiry { alloc_len: cb[4] },
