@@ -2,7 +2,7 @@
 
 use crate::CLASS_MASS_STORAGE;
 use crate::fmt::trace;
-use crate::subclass::for_another_interface;
+use crate::subclass::is_class_request_for_interface;
 use crate::transport::Transport;
 use core::fmt::Debug;
 use num_enum::TryFromPrimitive;
@@ -308,13 +308,13 @@ where
     }
 
     fn control_out(&mut self, xfer: ControlOut<Bus>) {
-        if !for_another_interface(xfer.request(), self.interface) {
+        if is_class_request_for_interface(xfer.request(), self.interface) {
             self.transport.control_out(xfer)
         }
     }
 
     fn control_in(&mut self, xfer: ControlIn<Bus>) {
-        if !for_another_interface(xfer.request(), self.interface) {
+        if is_class_request_for_interface(xfer.request(), self.interface) {
             self.transport.control_in(xfer)
         }
     }
