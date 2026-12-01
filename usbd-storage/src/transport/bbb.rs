@@ -13,16 +13,16 @@ use usb_device::class_prelude::DescriptorWriter;
 use usb_device::endpoint::{Endpoint, In, Out};
 
 /// Bulk Only Transport interface protocol
-pub(crate) const TRANSPORT_BBB: u8 = 0x50;
+pub const TRANSPORT_BBB: u8 = 0x50;
 
-const CLASS_SPECIFIC_BULK_ONLY_MASS_STORAGE_RESET: u8 = 0xFF;
-const CLASS_SPECIFIC_GET_MAX_LUN: u8 = 0xFE;
+pub const CLASS_SPECIFIC_BULK_ONLY_MASS_STORAGE_RESET: u8 = 0xFF;
+pub const CLASS_SPECIFIC_GET_MAX_LUN: u8 = 0xFE;
 
-const CBW_SIGNATURE_LE: [u8; 4] = 0x43425355u32.to_le_bytes();
-const CSW_SIGNATURE_LE: [u8; 4] = 0x53425355u32.to_le_bytes();
+pub const CBW_SIGNATURE_LE: [u8; 4] = 0x43425355u32.to_le_bytes();
+pub const CSW_SIGNATURE_LE: [u8; 4] = 0x53425355u32.to_le_bytes();
 
-const CBW_LEN: usize = 31;
-const CSW_LEN: usize = 13;
+pub const CBW_LEN: usize = 31;
+pub const CSW_LEN: usize = 13;
 
 const FILL_BYTE: u8 = 0xFF;
 
