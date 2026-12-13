@@ -8,22 +8,21 @@ use core::borrow::BorrowMut;
 use core::cmp::min;
 use usb_device::UsbError;
 use usb_device::bus::{UsbBus, UsbBusAllocator};
-use usb_device::class::ControlIn;
+use usb_device::class::{ControlIn, ControlOut};
 use usb_device::class_prelude::DescriptorWriter;
-use usb_device::control::{Recipient, RequestType};
 use usb_device::endpoint::{Endpoint, In, Out};
 
 /// Bulk Only Transport interface protocol
-pub(crate) const TRANSPORT_BBB: u8 = 0x50;
+pub const TRANSPORT_BBB: u8 = 0x50;
 
-const CLASS_SPECIFIC_BULK_ONLY_MASS_STORAGE_RESET: u8 = 0xFF;
-const CLASS_SPECIFIC_GET_MAX_LUN: u8 = 0xFE;
+pub const CLASS_SPECIFIC_BULK_ONLY_MASS_STORAGE_RESET: u8 = 0xFF;
+pub const CLASS_SPECIFIC_GET_MAX_LUN: u8 = 0xFE;
 
-const CBW_SIGNATURE_LE: [u8; 4] = 0x43425355u32.to_le_bytes();
-const CSW_SIGNATURE_LE: [u8; 4] = 0x53425355u32.to_le_bytes();
+pub const CBW_SIGNATURE_LE: [u8; 4] = 0x43425355u32.to_le_bytes();
+pub const CSW_SIGNATURE_LE: [u8; 4] = 0x53425355u32.to_le_bytes();
 
-const CBW_LEN: usize = 31;
-const CSW_LEN: usize = 13;
+pub const CBW_LEN: usize = 31;
+pub const CSW_LEN: usize = 13;
 
 const FILL_BYTE: u8 = 0xFF;
 
@@ -304,8 +303,6 @@ where
     fn enter_state_command_transfer(&mut self) {
         self.cs = None;
         self.left_to_transfer = 0;
-        self.in_ep.unstall();
-        self.out_ep.unstall();
         self.buf.clear();
 
         self.state = State::CommandTransfer;
@@ -706,28 +703,33 @@ where
     fn control_in(&mut self, xfer: ControlIn<Self::Bus>) {
         let req = xfer.request();
 
-        // not interested in this request
-        if !(req.request_type == RequestType::Class && req.recipient == Recipient::Interface) {
-            return;
-        }
-
         trace!("usb: bbb: Recv ctrl_in: {}", req);
 
-        match req.request {
-            // Spec. section 3.1
-            CLASS_SPECIFIC_BULK_ONLY_MASS_STORAGE_RESET => {
-                self.enter_state_command_transfer();
+        // Spec. section 3.2
+        if req.request == CLASS_SPECIFIC_GET_MAX_LUN {
+            // always respond with LUN. A failure here means the host
+            // misbehaved or the bus glitched mid control-transfer; log and
+            // return rather than panicking the device.
+            if let Err(err) = xfer.accept_with(&[self.max_lun]) {
+                warning!("usb: bbb: Get Max Lun accept failed: {}", err);
             }
-            // Spec. section 3.2
-            CLASS_SPECIFIC_GET_MAX_LUN => {
-                // always respond with LUN. A failure here means the host
-                // misbehaved or the bus glitched mid control-transfer; log and
-                // return rather than panicking the device.
-                if let Err(err) = xfer.accept_with(&[self.max_lun]) {
-                    warning!("usb: bbb: Get Max Lun accept failed: {}", err);
-                }
+        }
+    }
+
+    fn control_out(&mut self, xfer: ControlOut<Self::Bus>) {
+        let req = xfer.request();
+
+        trace!("usb: bbb: Recv ctrl_out: {}", req);
+
+        // Spec. section 3.1
+        if req.request == CLASS_SPECIFIC_BULK_ONLY_MASS_STORAGE_RESET {
+            self.enter_state_command_transfer();
+            if let Err(err) = xfer.accept() {
+                warning!(
+                    "usb: bbb: Bulk-Only Mass Storage Reset accept failed: {}",
+                    err
+                );
             }
-            _ => {}
         }
     }
 
@@ -1168,6 +1170,23 @@ mod tests {
             assert_eq!(bbb.buf.available_read(), 0);
             assert_matches!(bbb.state, State::DataTransferFromHostStatusAwait);
         }
+    }
+
+    #[test]
+    fn enter_command_transfer_state_resets_the_device() {
+        let (_shared, mut bbb) = new_bbb(64);
+
+        bbb.state = State::DataTransferFromHost;
+        bbb.left_to_transfer = 32;
+        bbb.buf.write([0xAAu8; 16].as_slice());
+        bbb.set_status(CommandStatus::Passed, 0);
+
+        bbb.enter_state_command_transfer();
+
+        assert_matches!(bbb.state, State::CommandTransfer);
+        assert_eq!(bbb.left_to_transfer, 0);
+        assert!(!bbb.has_status());
+        assert_eq!(bbb.buf.available_read(), 0);
     }
 
     const PACKET_SIZES: [u16; 4] = [8, 16, 32, 64];

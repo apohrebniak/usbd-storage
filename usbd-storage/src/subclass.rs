@@ -12,10 +12,24 @@ use {
     usb_device::bus::UsbBus,
 };
 
+#[cfg(any(feature = "scsi", feature = "ufi"))]
+use usb_device::{
+    bus::InterfaceNumber,
+    control::RequestType,
+    control::{Recipient, Request},
+};
+
 #[cfg(feature = "scsi")]
 pub mod scsi;
 #[cfg(feature = "ufi")]
 pub mod ufi;
+
+#[cfg(any(feature = "scsi", feature = "ufi"))]
+pub(crate) fn is_class_request_for_interface(req: &Request, interface: InterfaceNumber) -> bool {
+    req.request_type == RequestType::Class
+        && req.recipient == Recipient::Interface
+        && req.index == u8::from(interface) as u16
+}
 
 /// The subclass' command and a LUN it is addressed to
 pub struct Command<'a, Kind, Class> {

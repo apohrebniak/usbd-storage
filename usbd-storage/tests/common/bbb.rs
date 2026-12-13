@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use usb_device::bus::{PollResult, UsbBus};
@@ -6,6 +7,11 @@ use usb_device::{UsbDirection, UsbError};
 
 const MAX_CB_LEN: u8 = 16;
 const CSW_LEN: u8 = 13;
+
+// Must be kept in sync with the implementation
+pub const EP_CTRL_ADDR: u8 = 0x00;
+pub const EP_BULK_IN_ADDR: u8 = 0x01;
+pub const EP_BULK_OUT_ADDR: u8 = 0x02;
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum CommandStatus {
@@ -21,9 +27,9 @@ pub enum DataDirection {
     NotExpected,
 }
 pub struct Cbw {
-    pub(crate) data_transfer_len: u32,
-    pub(crate) direction: DataDirection,
-    pub(crate) block: Vec<u8>,
+    pub data_transfer_len: u32,
+    pub direction: DataDirection,
+    pub block: Vec<u8>,
 }
 
 impl Cbw {
@@ -78,142 +84,162 @@ impl Csw {
     }
 }
 
-pub struct DummyEp {
+enum Ep {
+    Control(ControlEp),
+    Bulk(BulkEp),
+}
+
+struct ControlEp {
+    state: ControlState,
+}
+
+impl ControlEp {
+    fn new() -> Self {
+        Self {
+            state: ControlState::SetupPending,
+        }
+    }
+}
+
+#[derive(Debug)]
+enum ControlState {
+    SetupPending,
+    SetupReceived(Vec<u8>),
+}
+
+#[derive(Debug)]
+struct BulkEp {
     addr: EndpointAddress,
     max_packet_size: u16,
     stalled: bool,
+    pending: bool,
     bytes_written: usize,
     bytes_read: usize,
-    packets: VecDeque<Vec<u8>>,
+    fifo: VecDeque<Vec<u8>>,
 }
 
-impl DummyEp {
-    pub fn new(addr: EndpointAddress, max_packet_size: u16) -> Self {
+impl BulkEp {
+    fn new(addr: EndpointAddress, max_packet_size: u16) -> Self {
         Self {
             addr,
             max_packet_size,
             stalled: false,
+            pending: false,
             bytes_written: 0,
             bytes_read: 0,
-            packets: VecDeque::new(),
+            fifo: VecDeque::new(),
         }
     }
 
-    pub fn write_bytes(&mut self, bytes: &[u8]) {
-        for chunk in bytes.chunks(self.max_packet_size as usize) {
-            self.packets.push_back(chunk.to_vec());
-        }
+    pub fn write_packet(&mut self, bytes: &[u8]) {
+        assert!(bytes.len() <= self.max_packet_size as usize);
+        self.fifo.push_back(bytes.to_vec());
         self.bytes_written += bytes.len();
+        if let UsbDirection::In = self.addr.direction() {
+            self.pending = true;
+        }
     }
 
     pub fn read_packet(&mut self) -> Option<Vec<u8>> {
-        let packet = self.packets.pop_front();
-        if let Some(len) = packet.as_ref().map(|p| p.len()) {
-            self.bytes_read += len;
+        let packet = self.fifo.pop_front();
+        if let Some(packet) = packet.as_ref() {
+            self.bytes_read += packet.len();
         }
         packet
     }
-}
 
-#[derive(Eq, PartialEq)]
-pub struct BytesProcessed {
-    /// (written, read)
-    ep_in: (usize, usize),
-    /// (written, read)
-    ep_out: (usize, usize),
+    pub fn write_many(&mut self, bytes: &[u8]) {
+        for packet in bytes.chunks(self.max_packet_size as usize) {
+            self.write_packet(packet)
+        }
+    }
+
+    pub fn read_many(&mut self) -> Vec<Vec<u8>> {
+        let mut result = Vec::new();
+        while let Some(packet) = self.read_packet() {
+            result.push(packet);
+        }
+        result
+    }
 }
 
 #[derive(Clone)]
 pub struct DummyUsbBus {
-    inner: Arc<Mutex<Inner>>,
+    inner: Arc<Mutex<DummyUsbBusInner>>,
 }
 
 impl DummyUsbBus {
     pub fn new() -> Self {
         Self {
-            inner: Arc::new(Mutex::new(Inner::new())),
+            inner: Arc::new(Mutex::new(DummyUsbBusInner::new())),
         }
     }
 
-    /// Write Command Block Wrapper as if it was written by a USB host
-    pub fn write_cbw(&self, cbw: Cbw) {
-        self.write_data(&cbw.into_bytes());
+    pub fn ep_out_write(&self, bytes: &[u8]) {
+        let mut inner = self.inner.lock().unwrap();
+
+        let Ep::Bulk(ep) = &mut inner.eps[EP_BULK_OUT_ADDR as usize] else {
+            panic!();
+        };
+        ep.write_many(bytes);
     }
 
-    /// Read Command Status as if it was read by a USB host
-    pub fn read_cs(&self) -> Option<Csw> {
-        let mut bytes = vec![];
-        while bytes.len() < CSW_LEN as usize {
-            let mut packet = self.read_packet()?;
-            bytes.append(&mut packet);
-        }
-        Some(Csw::from_bytes(bytes.as_slice()))
+    pub fn ep_in_read(&self) -> Vec<Vec<u8>> {
+        let mut inner = self.inner.lock().unwrap();
+        let Ep::Bulk(ep) = &mut inner.eps[EP_BULK_IN_ADDR as usize] else {
+            panic!();
+        };
+        ep.read_many()
     }
 
-    /// Write some data as if it was written by a USB host during Host to Device data transfer
-    pub fn write_data(&self, data: &[u8]) {
-        let mut lock = self.inner.lock().unwrap();
-        let ep = lock.ep_out.as_mut().unwrap();
-        ep.write_bytes(data);
-    }
-
-    /// Read a single packet as if it was read by a USB host during Device to Host data transfer
-    pub fn read_packet(&self) -> Option<Vec<u8>> {
-        let mut lock = self.inner.lock().unwrap();
-        let ep = lock.ep_in.as_mut().unwrap();
+    pub fn ep_in_read_packet(&self) -> Option<Vec<u8>> {
+        let mut inner = self.inner.lock().unwrap();
+        let Ep::Bulk(ep) = &mut inner.eps[EP_BULK_IN_ADDR as usize] else {
+            panic!();
+        };
         ep.read_packet()
     }
 
-    pub fn read_n_bytes(&self, n: usize) -> Vec<u8> {
-        let mut lock = self.inner.lock().unwrap();
-        let ep = lock.ep_in.as_mut().unwrap();
+    pub fn write_control_setup(&self, packet: &[u8]) {
+        let mut inner = self.inner.lock().unwrap();
 
-        assert_eq!(0, n % ep.max_packet_size as usize);
-
-        let mut bytes = vec![];
-        while bytes.len() < n {
-            match ep.read_packet() {
-                None => {
-                    break;
-                }
-                Some(mut packet) => {
-                    bytes.append(&mut packet);
-                }
-            }
-        }
-
-        bytes
+        let Ep::Control(ep0) = &mut inner.eps[0] else {
+            panic!();
+        };
+        ep0.state = ControlState::SetupReceived(packet.to_vec());
     }
 
-    pub fn bytes_processed(&self) -> BytesProcessed {
-        let lock = self.inner.lock().unwrap();
-        BytesProcessed {
-            ep_in: (lock
-                .ep_in
-                .as_ref()
-                .map(|ep| (ep.bytes_written, ep.bytes_read))
-                .unwrap()),
-            ep_out: (lock
-                .ep_out
-                .as_ref()
-                .map(|ep| (ep.bytes_written, ep.bytes_read))
-                .unwrap()),
-        }
+    pub fn read_csw(&self) -> Csw {
+        let bytes = self.ep_in_read().into_iter().flatten().collect::<Vec<_>>();
+        Csw::from_bytes(&bytes)
+    }
+
+    pub fn write_cbw(&self, cbw: Cbw) {
+        self.ep_out_write(&cbw.into_bytes());
     }
 }
 
-struct Inner {
+/// A SETUP packet: bmRequestType, bRequest, wValue, wIndex, wLength
+pub fn setup(request_type: u8, request: u8, value: u16, index: u16, length: u16) -> [u8; 8] {
+    let mut packet = [0u8; 8];
+    packet[0] = request_type;
+    packet[1] = request;
+    packet[2..4].copy_from_slice(&value.to_le_bytes());
+    packet[4..6].copy_from_slice(&index.to_le_bytes());
+    packet[6..8].copy_from_slice(&length.to_le_bytes());
+    packet
+}
+
+struct DummyUsbBusInner {
     enabled: bool,
-    ep_in: Option<DummyEp>,
-    ep_out: Option<DummyEp>,
+    eps: Vec<Ep>,
 }
 
-impl Inner {
+impl DummyUsbBusInner {
     fn new() -> Self {
         Self {
             enabled: false,
-            ep_in: None,
-            ep_out: None,
+            eps: vec![Ep::Control(ControlEp::new())],
         }
     }
 }
@@ -222,35 +248,25 @@ impl UsbBus for DummyUsbBus {
     fn alloc_ep(
         &mut self,
         ep_dir: UsbDirection,
-        _ep_addr: Option<EndpointAddress>,
+        ep_addr: Option<EndpointAddress>,
         ep_type: EndpointType,
         max_packet_size: u16,
         _interval: u8,
     ) -> usb_device::Result<EndpointAddress> {
         assert!(!self.inner.lock().unwrap().enabled);
 
-        const EP_OUT_ADDR: usize = 0xFF;
-        const EP_IN_ADDR: usize = 0xEE;
-        const EP_CTRL: usize = 0;
-
-        if matches!(ep_type, EndpointType::Control) {
-            return Ok(EndpointAddress::from(EP_CTRL as u8));
+        if let Some(ep_addr) = ep_addr {
+            assert_eq!(ep_addr.index(), EP_CTRL_ADDR as usize);
+            return Ok(ep_addr);
         }
 
-        let mut lock = self.inner.lock().unwrap();
-        let addr = match ep_dir {
-            UsbDirection::Out => {
-                let addr = EndpointAddress::from(EP_OUT_ADDR as u8);
-                lock.ep_out.replace(DummyEp::new(addr, max_packet_size));
-                addr
-            }
-            UsbDirection::In => {
-                let addr = EndpointAddress::from(EP_IN_ADDR as u8);
-                lock.ep_in.replace(DummyEp::new(addr, max_packet_size));
-                addr
-            }
-        };
+        assert_matches!(ep_type, EndpointType::Bulk);
 
+        let mut inner = self.inner.lock().unwrap();
+        let next_ep_idx = inner.eps.len();
+        let addr = EndpointAddress::from_parts(next_ep_idx, ep_dir);
+        let ep = Ep::Bulk(BulkEp::new(addr, max_packet_size));
+        inner.eps.push(ep);
         Ok(addr)
     }
 
@@ -262,79 +278,64 @@ impl UsbBus for DummyUsbBus {
 
     fn set_device_address(&self, _addr: u8) {}
 
+    // called per packet
     fn write(&self, ep_addr: EndpointAddress, buf: &[u8]) -> usb_device::Result<usize> {
-        let mut lock = self.inner.lock().unwrap();
-        let ep = lock.ep_in.as_mut().unwrap();
-
-        if ep.addr != ep_addr {
+        let mut inner = self.inner.lock().unwrap();
+        let Some(ep) = inner.eps.get_mut(ep_addr.index() as usize) else {
             return Err(UsbError::InvalidEndpoint);
-        }
+        };
 
-        if buf.len() > ep.max_packet_size as usize {
-            return Err(UsbError::BufferOverflow);
+        if let Ep::Bulk(ep) = ep {
+            ep.write_packet(buf);
         }
-
-        ep.write_bytes(buf);
 
         Ok(buf.len())
     }
 
+    // called per packet
     fn read(&self, ep_addr: EndpointAddress, buf: &mut [u8]) -> usb_device::Result<usize> {
-        let mut lock = self.inner.lock().unwrap();
-        let ep = lock.ep_out.as_mut().unwrap();
+        let mut inner = self.inner.lock().unwrap();
 
-        if ep.addr != ep_addr {
+        let Some(ep) = &mut inner.eps.get_mut(ep_addr.index() as usize) else {
             return Err(UsbError::InvalidEndpoint);
-        }
+        };
 
-        if let Some(n) = ep.packets.front().map(|p| p.len())
-            && n > buf.len()
-        {
-            return Err(UsbError::BufferOverflow);
-        }
-
-        match ep.read_packet() {
-            Some(packet) => {
-                let n = packet.len();
-                buf[..n].copy_from_slice(packet.as_slice());
-                Ok(n)
+        match ep {
+            Ep::Control(ep) => {
+                assert_eq!(ep_addr.index(), 0);
+                match &mut ep.state {
+                    ControlState::SetupReceived(packet) => {
+                        buf[..packet.len()].copy_from_slice(&packet);
+                        let result = Ok(packet.len());
+                        ep.state = ControlState::SetupPending;
+                        result
+                    }
+                    other => panic!("cannot read when ep0 in {other:?}"),
+                }
             }
-            None => Err(UsbError::WouldBlock),
+            Ep::Bulk(ep) => match ep.read_packet() {
+                None => Err(UsbError::WouldBlock),
+                Some(packet) => {
+                    buf[..packet.len()].copy_from_slice(&packet);
+                    Ok(packet.len())
+                }
+            },
         }
     }
 
     fn set_stalled(&self, ep_addr: EndpointAddress, stalled: bool) {
-        let mut lock = self.inner.lock().unwrap();
-
-        if let Some(ep) = lock.ep_in.as_mut()
-            && ep.addr == ep_addr
-        {
-            return ep.stalled = stalled;
-        }
-
-        if let Some(ep) = lock.ep_out.as_mut()
-            && ep.addr == ep_addr
-        {
-            ep.stalled = stalled
-        }
+        let mut inner = self.inner.lock().unwrap();
+        if let Ep::Bulk(ep) = &mut inner.eps[ep_addr.index() as usize] {
+            ep.stalled = stalled;
+        };
     }
 
     fn is_stalled(&self, ep_addr: EndpointAddress) -> bool {
-        let mut lock = self.inner.lock().unwrap();
-
-        if let Some(ep) = lock.ep_in.as_mut()
-            && ep.addr == ep_addr
-        {
-            return ep.stalled;
-        }
-
-        if let Some(ep) = lock.ep_out.as_mut()
-            && ep.addr == ep_addr
-        {
-            return ep.stalled;
-        }
-
-        false
+        let inner = self.inner.lock().unwrap();
+        let Ep::Bulk(ep) = &inner.eps[ep_addr.index() as usize] else {
+            return false; // assume ep0 is never stalled
+        };
+        ep.stalled
     }
 
     fn suspend(&self) {}
@@ -342,6 +343,46 @@ impl UsbBus for DummyUsbBus {
     fn resume(&self) {}
 
     fn poll(&self) -> PollResult {
-        PollResult::None
+        let mut ep_out = 0;
+        let mut ep_in_complete = 0;
+        let mut ep_setup = 0;
+
+        let mut inner = self.inner.lock().unwrap();
+
+        // ep0
+        let Ep::Control(ep0) = &inner.eps[0] else {
+            panic!("ep0 must be ctrl");
+        };
+        match ep0.state {
+            ControlState::SetupReceived(_) => {
+                ep_setup |= 1;
+            }
+            _ => {}
+        }
+
+        // rest
+        for ep in inner.eps.iter_mut().skip(1) {
+            if let Ep::Bulk(ep) = ep {
+                match ep.addr.direction() {
+                    UsbDirection::In => {
+                        ep_in_complete |= u16::from(ep.pending) << ep.addr.index();
+                        ep.pending = false;
+                    }
+                    UsbDirection::Out => {
+                        ep_out |= u16::from(!ep.fifo.is_empty()) << ep.addr.index();
+                    }
+                }
+            }
+        }
+
+        if (ep_out | ep_in_complete | ep_setup) == 0 {
+            PollResult::None
+        } else {
+            PollResult::Data {
+                ep_out,
+                ep_in_complete,
+                ep_setup,
+            }
+        }
     }
 }
