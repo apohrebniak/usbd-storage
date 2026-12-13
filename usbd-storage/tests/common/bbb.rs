@@ -217,6 +217,42 @@ impl DummyUsbBus {
     pub fn write_cbw(&self, cbw: Cbw) {
         self.ep_out_write(&cbw.into_bytes());
     }
+
+    /// Bytes written and read so far on the bulk IN and bulk OUT endpoints, to detect
+    /// that polling has stopped moving data
+    #[cfg(feature = "transfer")]
+    pub fn bytes_processed(&self) -> [usize; 4] {
+        let inner = self.inner.lock().unwrap();
+        let (Ep::Bulk(ep_in), Ep::Bulk(ep_out)) = (
+            &inner.eps[EP_BULK_IN_ADDR as usize],
+            &inner.eps[EP_BULK_OUT_ADDR as usize],
+        ) else {
+            panic!("bulk endpoints expected");
+        };
+        [
+            ep_in.bytes_written,
+            ep_in.bytes_read,
+            ep_out.bytes_written,
+            ep_out.bytes_read,
+        ]
+    }
+
+    /// How many bytes the device has read from the OUT endpoint
+    #[cfg(feature = "transfer")]
+    pub fn out_bytes_read(&self) -> usize {
+        self.bytes_processed()[3]
+    }
+
+    /// Takes everything the host has sent and the device has not read, as a DMA
+    /// transfer on the OUT endpoint would
+    #[cfg(feature = "transfer")]
+    pub fn take_out_data(&self) -> Vec<u8> {
+        let mut inner = self.inner.lock().unwrap();
+        let Ep::Bulk(ep) = &mut inner.eps[EP_BULK_OUT_ADDR as usize] else {
+            panic!("bulk OUT endpoint expected");
+        };
+        ep.read_many().concat()
+    }
 }
 
 /// A SETUP packet: bmRequestType, bRequest, wValue, wIndex, wLength
