@@ -7,9 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
+## [4.0.0] - 2026-12-19
+
+### Changed
 
 - BBB: honour the Bulk-Only Mass Storage Reset (https://github.com/apohrebniak/usbd-storage/pull/36)
+
+### Fixed
+
 - Examples: fix panics on READ CAPACITY (16) and out-of-range READ/WRITE, honour the allocation length, report the correct sense length and formatted media (https://github.com/apohrebniak/usbd-storage/pull/41)
 - UFI: bounds-check the CB parse against short command blocks (https://github.com/apohrebniak/usbd-storage/pull/42)
 - BBB: don't end a Data-In transfer with a premature short packet (https://github.com/apohrebniak/usbd-storage/pull/43)
@@ -63,7 +68,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial release.
 
-[unreleased]: https://github.com/apohrebniak/usbd-storage/compare/v3.0.0...HEAD
+[unreleased]: https://github.com/apohrebniak/usbd-storage/compare/v4.0.0...HEAD
+[4.0.0]: https://github.com/apohrebniak/usbd-storage/releases/tag/v4.0.0
 [3.0.0]: https://github.com/apohrebniak/usbd-storage/releases/tag/v3.0.0
 [2.0.0]: https://github.com/apohrebniak/usbd-storage/releases/tag/v2.0.0
 [1.0.0]: https://github.com/apohrebniak/usbd-storage/releases/tag/v1.0.0
